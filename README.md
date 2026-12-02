@@ -31,7 +31,8 @@
 
 Alternative downloads:
 [All Releases](https://github.com/MW0MWZ/RasPINE/releases) | 
-[Direct Download](https://github.com/MW0MWZ/RasPINE/releases/latest/download/RasPINE-latest.img.xz) | 
+[Direct Download (armhf)](https://raspine.pistar.uk/downloads/RasPINE-latest.img.xz.html) | 
+[Direct Download (aarch64)](https://raspine.pistar.uk/downloads/RasPINE-aarch64-latest.img.xz.html) | 
 [SHA256 Checksum](https://raspine.pistar.uk/downloads/RasPINE-latest.img.xz.sha256)
 
 </div>
@@ -88,8 +89,10 @@ RasPINE includes a powerful boot configuration system that allows you to set up 
 
 1. On the boot partition, you'll find `raspine-config.txt.sample`
 2. Copy this to `raspine-config.txt` and edit with your settings
-3. On first boot, RasPINE processes this file and applies your configuration
+3. At the next boot, RasPINE processes this file and applies your configuration
 4. **The config file is automatically deleted after processing for security**
+
+This works at any boot, not just the first: to change settings later (a new WiFi network, another SSH key), put a new `raspine-config.txt` on the boot partition and reboot. A WiFi network that is already configured is replaced rather than added twice, an SSH key already authorised is not added again, and other settings are overwritten.
 
 ### Configuration Options
 
@@ -98,7 +101,7 @@ RasPINE includes a powerful boot configuration system that allows you to set up 
 Configure multiple WiFi networks with priority ordering:
 
 ```ini
-# Primary network (highest priority if not numbered)
+# Primary network (unnumbered: highest priority of all)
 wifi_ssid=HomeNetwork
 wifi_password=HomePassword
 
@@ -112,7 +115,8 @@ wifi_password_3=HotspotPassword
 # WiFi country code (affects available channels)
 wifi_country=GB
 
-# Allow connection to open networks
+# Allow connection to open networks: a wifi_ssid with no wifi_password is
+# added as an open network only when this is true (otherwise skipped)
 enable_open_networks=false
 ```
 
@@ -172,7 +176,9 @@ locale=en_GB.UTF-8
 ### Security Notes
 
 - The configuration file is **automatically deleted** after processing to protect your passwords
-- WiFi passwords and user passwords are never stored in plain text after configuration
+- WiFi passwords and user passwords are never stored in plain text after configuration (WiFi networks are saved with only the key derived from the password)
+- WiFi passwords must be 8 to 63 characters (WPA); values are taken literally, so `$`, quotes and other symbols are fine
+- A file saved by a Windows editor (CRLF line endings) works as it is
 - SSH key-only authentication is recommended for production use
 - Always keep a backup of your configuration in a secure location
 

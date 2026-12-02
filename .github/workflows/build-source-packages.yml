@@ -318,6 +318,12 @@ jobs:
     permissions:
       contents: write
       pages: write
+    # Every job that force-pushes gh-pages is in this group: each clones
+    # gh-pages and pushes it back whole, so two at once would lose one's
+    # packages
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository

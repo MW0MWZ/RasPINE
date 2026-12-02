@@ -1,5 +1,12 @@
 name: Build RasPINE Image
 
+# Builds both images as artifacts. It does not release them: releases (and
+# the download pages) come from master-build.yml only, which runs this. Run
+# by hand, it is a test build. For an image-only release, run Master Build
+# Pipeline with skip_packages. (Called from master, github.event_name is the
+# caller's, so a release step here keyed on workflow_dispatch also fired
+# then: two releases from one run.)
+
 on:
   workflow_call:
   workflow_dispatch:
@@ -19,7 +26,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     strategy:
       matrix:
         include:
@@ -541,67 +548,126 @@ jobs:
         sudo tee /mnt/root/usr/local/bin/raspine-config << 'EOF'
         #!/bin/sh
         # RasPINE Boot Configuration Processor
-        
+        #
+        # Applies /boot/firmware/raspine-config.txt at any boot it is there
+        # (not only the first), then deletes it. Applying it again is safe:
+        # a WiFi network already configured is replaced, an SSH key already
+        # authorised is not added twice, other settings are overwritten.
+
         CONFIG_FILE="/boot/firmware/raspine-config.txt"
+        # When a configuration was last applied (a record, not a lock)
         PROCESSED_FLAG="/etc/raspine-configured"
         LOG_FILE="/var/log/raspine-config.log"
-        
+        WPA_CONF="/etc/wpa_supplicant/wpa_supplicant.conf"
+
         log() {
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a $LOG_FILE
         }
-        
+
         # Check if config file exists
         if [ ! -f "$CONFIG_FILE" ]; then
             exit 0
         fi
-        
-        # Check if already processed
+
         if [ -f "$PROCESSED_FLAG" ]; then
-            log "Configuration already processed, skipping"
-            exit 0
+            log "Applying a new configuration (the last was applied $(cat "$PROCESSED_FLAG"))"
         fi
-        
+
         log "Processing RasPINE configuration..."
+
+        # remove_network HEXSSID SSID: drops any network={...} block for this
+        # SSID from wpa_supplicant.conf, written as hex (this script) or as
+        # "text" (wpa_passphrase, as earlier versions of it wrote them)
+        remove_network() {
+            HEX="$1" PLAIN="$2" awk '
+                /^[[:space:]]*network=\{/ { inblk = 1; blk = $0 "\n"; drop = 0; next }
+                inblk {
+                    blk = blk $0 "\n"
+                    line = $0
+                    sub(/^[[:space:]]+/, "", line)
+                    if (line == "ssid=" ENVIRON["HEX"] || line == "ssid=\"" ENVIRON["PLAIN"] "\"") drop = 1
+                    if (line ~ /^\}/) {
+                        inblk = 0
+                        if (!drop) { printf "%s", blk; blank = 0 }
+                    }
+                    next
+                }
+                /^[[:space:]]*$/ { if (blank) next; blank = 1; print; next }
+                { blank = 0; print }
+            ' "$WPA_CONF" > "$WPA_CONF.new" && cat "$WPA_CONF.new" > "$WPA_CONF"
+            rm -f "$WPA_CONF.new"
+        }
         
-        # Parse configuration file
-        while IFS='=' read -r key value; do
+        # Values are used as data, never evaluated: a WiFi password with a
+        # $, " or ` in it is taken as it is. WiFi networks are gathered in
+        # files (in /tmp, a tmpfs) and written once the whole file is read.
+        WIFI_DIR=$(mktemp -d /tmp/raspine-wifi.XXXXXX) || exit 1
+        trap 'rm -rf "$WIFI_DIR"' EXIT
+        OPEN_NETWORKS=false
+
+        # wifi_slot KEY BASE: "primary" for BASE, N for BASE_N; fails otherwise
+        wifi_slot() {
+            n=${1#"$2"}
+            [ -z "$n" ] && { echo primary; return 0; }
+            n=${n#_}
+            case "$n" in
+                "" | *[!0-9]*) return 1 ;;
+            esac
+            [ ${#n} -le 4 ] || return 1
+            n=$(echo "$n" | sed 's/^0*//')
+            echo "${n:-0}"
+        }
+
+        # Parse configuration file (a last line without a newline counts too;
+        # Windows line endings are dropped)
+        while IFS='=' read -r key value || [ -n "$key" ]; do
+            key=$(printf '%s' "$key" | tr -d ' \t\r')
             # Skip comments and empty lines
             case "$key" in
                 "#"*|"") continue ;;
             esac
-            
-            # Remove leading/trailing whitespace
-            key=$(echo "$key" | tr -d ' ')
-            value=$(echo "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            value=$(printf '%s' "$value" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
             
             case "$key" in
                 # WiFi configuration
                 wifi_ssid*)
-                    priority=$(echo "$key" | sed 's/wifi_ssid_*//')
-                    [ -z "$priority" ] && priority=1
-                    
-                    # Store SSID for processing
-                    eval "WIFI_SSID_${priority}=\"$value\""
-                    log "Found WiFi network: $value (priority $priority)"
+                    if ! slot=$(wifi_slot "$key" wifi_ssid); then
+                        log "Ignoring $key: use wifi_ssid or wifi_ssid_<number>"
+                        continue
+                    fi
+                    printf '%s' "$value" > "$WIFI_DIR/ssid.$slot"
+                    log "Found WiFi network: $value ($slot)"
                     ;;
                     
                 wifi_password*)
-                    priority=$(echo "$key" | sed 's/wifi_password_*//')
-                    [ -z "$priority" ] && priority=1
-                    
-                    # Store password for processing
-                    eval "WIFI_PASS_${priority}=\"$value\""
+                    if ! slot=$(wifi_slot "$key" wifi_password); then
+                        log "Ignoring $key: use wifi_password or wifi_password_<number>"
+                        continue
+                    fi
+                    printf '%s' "$value" > "$WIFI_DIR/pass.$slot"
                     ;;
                     
                 wifi_country)
-                    log "Setting WiFi country: $value"
-                    echo "country=$value" >> /etc/wpa_supplicant/wpa_supplicant.conf
+                    value=$(echo "$value" | tr 'a-z' 'A-Z')
+                    case "$value" in
+                        [A-Z][A-Z])
+                            log "Setting WiFi country: $value"
+                            if grep -q '^country=' /etc/wpa_supplicant/wpa_supplicant.conf; then
+                                sed -i "s/^country=.*/country=$value/" /etc/wpa_supplicant/wpa_supplicant.conf
+                            else
+                                echo "country=$value" >> /etc/wpa_supplicant/wpa_supplicant.conf
+                            fi
+                            [ -f /etc/modprobe.d/cfg80211.conf ] && \
+                                sed -i "s/ieee80211_regdom=.*/ieee80211_regdom=$value/" /etc/modprobe.d/cfg80211.conf
+                            ;;
+                        *) log "Ignoring wifi_country=$value: not a two-letter country code" ;;
+                    esac
                     ;;
                     
                 enable_open_networks)
                     if [ "$value" = "true" ]; then
                         log "Enabling open network connections"
-                        echo "# Open networks enabled" >> /etc/wpa_supplicant/wpa_supplicant.conf
+                        OPEN_NETWORKS=true
                     fi
                     ;;
                     
@@ -613,7 +679,7 @@ jobs:
                         adduser -D -s /bin/sh raspine
                         addgroup raspine wheel
                     fi
-                    echo "raspine:$value" | chpasswd
+                    printf 'raspine:%s\n' "$value" | chpasswd
                     ;;
                     
                 enable_ssh_password)
@@ -635,9 +701,12 @@ jobs:
                         addgroup raspine wheel
                     fi
                     
-                    # Add SSH key
+                    # Add SSH key (once: the same file applied again
+                    # does not add it twice)
                     mkdir -p /home/raspine/.ssh
-                    echo "$value" >> /home/raspine/.ssh/authorized_keys
+                    touch /home/raspine/.ssh/authorized_keys
+                    grep -qxF -- "$value" /home/raspine/.ssh/authorized_keys || \
+                        printf '%s\n' "$value" >> /home/raspine/.ssh/authorized_keys
                     chmod 700 /home/raspine/.ssh
                     chmod 600 /home/raspine/.ssh/authorized_keys
                     chown -R raspine:raspine /home/raspine/.ssh
@@ -645,44 +714,98 @@ jobs:
                     
                 # System configuration
                 hostname)
+                    case "$value" in
+                        "" | -* | *[!A-Za-z0-9-]*)
+                            log "Ignoring hostname=$value: letters, digits and - only"
+                            continue
+                            ;;
+                    esac
                     log "Setting hostname: $value"
                     echo "$value" > /etc/hostname
+                    sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1   $value/" /etc/hosts
                     hostname "$value"
                     ;;
                     
                 timezone)
+                    case "$value" in
+                        "" | /* | *..* | *[!A-Za-z0-9/_+-]*)
+                            log "Ignoring timezone=$value: not a zone name"
+                            continue
+                            ;;
+                    esac
                     log "Setting timezone: $value"
-                    # Alpine uses different timezone setup
                     if [ -f "/usr/share/zoneinfo/$value" ]; then
                         cp "/usr/share/zoneinfo/$value" /etc/localtime
                         echo "$value" > /etc/timezone
+                    else
+                        log "Unknown timezone: $value"
                     fi
                     ;;
                     
                 locale)
+                    case "$value" in
+                        "" | *[!A-Za-z0-9_.@-]*)
+                            log "Ignoring locale=$value: not a locale name"
+                            continue
+                            ;;
+                    esac
                     log "Setting locale: $value"
                     # Note: Alpine has limited locale support
-                    echo "export LANG=$value" >> /etc/profile.d/locale.sh
+                    echo "export LANG=$value" > /etc/profile.d/locale.sh
                     ;;
             esac
         done < "$CONFIG_FILE"
         
-        # Process WiFi networks (add them in priority order)
+        # WiFi networks: the unnumbered wifi_ssid first, then wifi_ssid_N,
+        # higher numbers first. Written with the SSID in hex and the
+        # passphrase only as its derived key, so neither the password nor an
+        # SSID with quotes in it is written as text.
         log "Configuring WiFi networks..."
-        for i in 10 9 8 7 6 5 4 3 2 1; do
-            eval "ssid=\$WIFI_SSID_${i}"
-            eval "pass=\$WIFI_PASS_${i}"
-            
-            if [ -n "$ssid" ] && [ -n "$pass" ]; then
-                log "Adding network: $ssid (priority $i)"
-                wpa_passphrase "$ssid" "$pass" | sed "s/}/\tpriority=$i\n}/" >> /etc/wpa_supplicant/wpa_supplicant.conf
+        WIFI_COUNT=0
+        for f in "$WIFI_DIR"/ssid.*; do
+            [ -f "$f" ] || continue
+            slot=${f##*.}
+            ssid=$(cat "$f")
+            pass=$(cat "$WIFI_DIR/pass.$slot" 2>/dev/null)
+            [ -n "$ssid" ] || continue
+            if [ "$slot" = primary ]; then prio=10000; else prio=$slot; fi
+            hexssid=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+
+            if [ -n "$pass" ]; then
+                psk=$(wpa_passphrase "$ssid" "$pass" 2>/dev/null | \
+                      sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+                if [ -z "$psk" ]; then
+                    log "Skipping network $ssid: a WiFi password is 8 to 63 characters"
+                    continue
+                fi
+            elif [ "$OPEN_NETWORKS" = true ]; then
+                psk=""
+            else
+                log "Skipping network $ssid: no password (set enable_open_networks=true for an open network)"
+                continue
             fi
+
+            # Already configured (an earlier file): replaced, not repeated
+            remove_network "$hexssid" "$ssid"
+            log "Adding network: $ssid (priority $prio)"
+            {
+                printf '\nnetwork={\n'
+                printf '\tssid=%s\n' "$hexssid"
+                if [ -n "$psk" ]; then
+                    printf '\tpsk=%s\n' "$psk"
+                else
+                    printf '\tkey_mgmt=NONE\n'
+                fi
+                printf '\tpriority=%s\n' "$prio"
+                printf '}\n'
+            } >> /etc/wpa_supplicant/wpa_supplicant.conf
+            WIFI_COUNT=$((WIFI_COUNT + 1))
         done
         
         # Don't restart services - they haven't started yet!
         # The services will start after this script completes
-        if [ -n "$WIFI_SSID_1" ]; then
-            log "WiFi networks configured - will connect on service start"
+        if [ "$WIFI_COUNT" -gt 0 ]; then
+            log "$WIFI_COUNT WiFi network(s) configured - will connect on service start"
         fi
         
         # Mark as configured
@@ -730,7 +853,8 @@ jobs:
         # RasPINE Boot Configuration
         # Copy this file to the boot partition as 'raspine-config.txt'
         # Remove the # from lines you want to use
-        # WARNING: This file will be DELETED after processing for security!
+        # It is applied at the next boot (any boot, not only the first), then
+        # DELETED for security! To change settings later, put a new one here.
         
         # === WIFI CONFIGURATION ===
         # Primary network (highest priority)
@@ -846,133 +970,3 @@ jobs:
           ${{ matrix.image_prefix }}-*.info.txt
         retention-days: 90
 
-    - name: Create Release
-      # Only create release if called directly (not from master workflow)
-      if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-      uses: softprops/action-gh-release@v3
-      with:
-        tag_name: v${{ env.BUILD_DATE }}
-        name: RasPINE ${{ env.BUILD_DATE }}
-        draft: false
-        prerelease: false
-        files: |
-          ${{ matrix.image_prefix }}-*.img.xz
-          ${{ matrix.image_prefix }}-*.img.xz.sha256
-          ${{ matrix.image_prefix }}-*.info.txt
-        body: |
-          # RasPINE Hybrid Image - ${{ env.BUILD_DATE }}
-
-          Raspberry Pi OS kernel/firmware with Alpine Linux ${{ env.ALPINE_VERSION }} userland.
-
-          ## Download
-          - [RasPINE-${{ env.BUILD_DATE }}.img.xz](https://github.com/${{ github.repository }}/releases/download/v${{ env.BUILD_DATE }}/RasPINE-${{ env.BUILD_DATE }}.img.xz) (armhf - all Pi models)
-          - [RasPINE-aarch64-${{ env.BUILD_DATE }}.img.xz](https://github.com/${{ github.repository }}/releases/download/v${{ env.BUILD_DATE }}/RasPINE-aarch64-${{ env.BUILD_DATE }}.img.xz) (aarch64 - Pi 3+)
-
-          ## Verification
-          Check the SHA256 checksum before use.
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  update-pages:
-    name: Update GitHub Pages
-    needs: build
-    runs-on: ubuntu-latest
-    # Only update pages if called directly AND build succeeded
-    if: |
-      github.event_name == 'workflow_dispatch' && 
-      github.ref == 'refs/heads/main' && 
-      needs.build.result == 'success'
-    
-    permissions:
-      contents: write
-      pages: write
-      id-token: write
-    
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v6
-
-    - name: Download build artifacts
-      uses: actions/download-artifact@v8
-      with:
-        pattern: RasPINE-*
-        path: build-artifacts/
-        merge-multiple: true
-
-    - name: Update gh-pages
-      run: |
-        BUILD_DATE="${{ needs.build.outputs.build_date }}"
-        REPO="${{ github.repository }}"
-
-        # Clone gh-pages
-        git config --global user.name 'github-actions[bot]'
-        git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-
-        git clone --branch gh-pages --depth 1 \
-          https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${REPO}.git \
-          gh-pages || {
-          # Create if doesn't exist
-          mkdir gh-pages
-          cd gh-pages
-          git init
-          git checkout -b gh-pages
-          cd ..
-        }
-
-        # Re-init git for clean orphan push
-        cd gh-pages
-        rm -rf .git
-        git init
-        git checkout -b gh-pages
-        cd ..
-
-        # Clean up old RasPINE files in downloads directory
-        if [ -d "gh-pages/downloads" ]; then
-          echo "Cleaning up old RasPINE builds..."
-          cd gh-pages/downloads
-          find . -maxdepth 1 -type f -name "RasPINE*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].*" -delete
-          find . -maxdepth 1 -type l ! -exec test -e {} \; -delete
-          cd ../..
-          echo "Old builds cleaned up"
-        fi
-
-        # Update downloads
-        mkdir -p gh-pages/downloads
-        cp build-artifacts/*.info.txt gh-pages/downloads/
-        cp build-artifacts/*.sha256 gh-pages/downloads/
-
-        # Create redirect pages and symlinks for each image
-        for PREFIX in RasPINE RasPINE-aarch64; do
-          IMAGE_FILE="${PREFIX}-${BUILD_DATE}.img.xz"
-
-          # Only create redirect if the info file exists for this prefix
-          if [ -f "build-artifacts/${PREFIX}-${BUILD_DATE}.info.txt" ]; then
-            echo "Creating redirect for ${IMAGE_FILE}..."
-            cat > "gh-pages/downloads/${IMAGE_FILE}.html" << REDIRECT
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta charset="UTF-8">
-            <title>Downloading ${IMAGE_FILE}</title>
-            <meta http-equiv="refresh" content="0; url=https://github.com/${REPO}/releases/download/v${BUILD_DATE}/${IMAGE_FILE}">
-        </head>
-        <body>
-            <p>Redirecting to download...</p>
-        </body>
-        </html>
-        REDIRECT
-
-            # Update symlinks
-            cd gh-pages/downloads
-            ln -sf "${PREFIX}-${BUILD_DATE}.img.xz.html" "${PREFIX}-latest.img.xz.html"
-            ln -sf "${PREFIX}-${BUILD_DATE}.info.txt" "${PREFIX}-latest.info.txt"
-            ln -sf "${PREFIX}-${BUILD_DATE}.img.xz.sha256" "${PREFIX}-latest.img.xz.sha256"
-            cd ../..
-          fi
-        done
-
-        # Commit and push
-        cd gh-pages
-        git add .
-        git commit -m "Update downloads for build ${BUILD_DATE}" || exit 0
-        git push https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${REPO}.git gh-pages --force

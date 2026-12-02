@@ -246,7 +246,10 @@ jobs:
             CURRENT_EPOCH=$(date +%s)
             DAYS_SINCE_IMAGE=$(( (CURRENT_EPOCH - IMAGE_DATE) / 86400 ))
 
-            if [ $DAYS_SINCE_IMAGE -gt 7 ]; then
+            # 6, not 7: the schedule is a week apart to the minute, but a
+            # build ends some hours after its run starts, so the next
+            # Monday sees 6.x days. More than 7 meant a fortnightly image.
+            if [ $DAYS_SINCE_IMAGE -ge 6 ]; then
               echo "Last image was built $DAYS_SINCE_IMAGE days ago - triggering weekly rebuild"
               BUILD_IMAGE=true
               REASON="Weekly rebuild ($DAYS_SINCE_IMAGE days since last build)"
@@ -325,10 +328,15 @@ jobs:
     name: Create GitHub Release
     needs: [check-upstream, build-image]
     if: |
-      always() && 
+      always() &&
       needs.build-image.result == 'success'
     runs-on: ubuntu-latest
-    
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      date: ${{ steps.release.outputs.date }}
+
     steps:
     - name: Checkout repository
       uses: actions/checkout@v6
@@ -340,14 +348,19 @@ jobs:
         path: release-files/
     
     - name: Create Release
+      id: release
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         KERNEL_VERSION: ${{ needs.check-upstream.outputs.kernel_version }}
       run: |
+        set -e
         echo "::group::Creating release"
-        
-        # Get date for tag
-        RELEASE_DATE=$(date +'%Y-%m-%d')
+
+        # The images' date (in their file names), not today's: a build
+        # that runs past midnight still releases under the date it has
+        RELEASE_DATE=$(ls release-files/RasPINE-*/RasPINE-*.img.xz 2>/dev/null | head -1 | \
+          grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | head -1)
+        [ -n "$RELEASE_DATE" ] || RELEASE_DATE=$(date +'%Y-%m-%d')
         TAG_NAME="v${RELEASE_DATE}"
         # A later release the same day: v<date>.2, .3 ...
         N=2
@@ -379,11 +392,11 @@ jobs:
         Download the image file and verify with the SHA256 checksum.
         
         ## 🚀 Quick Start
-        
-        1. Extract: \`xz -d RasPINE-*.img.xz\`
-        2. Write to SD: \`sudo dd if=RasPINE-*.img of=/dev/sdX bs=4M status=progress\`
-        3. Boot your Raspberry Pi
-        4. Login: **raspine** / **raspberry**
+
+        1. Write the \`.img.xz\` to an SD card with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (*Choose OS* → *Use custom*) or [balenaEtcher](https://etcher.balena.io/). Not Win32DiskImager: it cannot read \`.xz\`.
+           On Linux: \`xz -dc RasPINE-*.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync\`
+        2. Boot your Raspberry Pi
+        3. Login: **raspine** / **raspberry**
         
         ## 📦 Package Repository
         
@@ -400,18 +413,106 @@ jobs:
         Works with all Raspberry Pi models (Zero/1/2/3/4/5).
         EOF
         
-        # Create the release
+        # Create the release (the tag is new: see the loop above). A failure
+        # fails the job, so the download pages are not pointed at it.
         gh release create "$TAG_NAME" \
           --title "RasPINE ${RELEASE_DATE} - Kernel ${KERNEL_VER}" \
           --notes-file release-body.md \
           --target main \
           release-files/RasPINE-*/*.img.xz \
           release-files/RasPINE-*/*.img.xz.sha256 \
-          release-files/RasPINE-*/*.info.txt || {
-          echo "Release creation failed, might already exist"
-        }
-        
+          release-files/RasPINE-*/*.info.txt
+
+        echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+        echo "date=$RELEASE_DATE" >> "$GITHUB_OUTPUT"
+
         echo "::endgroup::"
+
+  update-downloads:
+    name: Update Download Pages
+    needs: create-release
+    if: needs.create-release.result == 'success' && needs.create-release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # Every job that force-pushes gh-pages is in this group
+    concurrency:
+      group: gh-pages
+      cancel-in-progress: false
+
+    steps:
+    - name: Download image artifacts
+      uses: actions/download-artifact@v8
+      with:
+        pattern: RasPINE-*
+        path: build-artifacts/
+        merge-multiple: true
+
+    - name: Update gh-pages downloads
+      env:
+        TAG: ${{ needs.create-release.outputs.tag }}
+        BUILD_DATE: ${{ needs.create-release.outputs.date }}
+        REPO: ${{ github.repository }}
+        TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -e
+        git config --global user.name 'github-actions[bot]'
+        git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+
+        git clone --branch gh-pages --depth 1 \
+          "https://x-access-token:${TOKEN}@github.com/${REPO}.git" gh-pages
+        cd gh-pages
+        # gh-pages is kept as a single commit
+        rm -rf .git
+        git init -q
+        git checkout -q -b gh-pages
+
+        mkdir -p downloads
+        cd downloads
+        # Old builds' files (and the links to them) go
+        find . -maxdepth 1 -type f -name "RasPINE*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*" -delete
+        find . -maxdepth 1 -type l -delete
+
+        cp ../../build-artifacts/*.info.txt ../../build-artifacts/*.sha256 .
+
+        for PREFIX in RasPINE RasPINE-aarch64; do
+          IMAGE_FILE="${PREFIX}-${BUILD_DATE}.img.xz"
+          [ -f "${PREFIX}-${BUILD_DATE}.info.txt" ] || continue
+          URL="https://github.com/${REPO}/releases/download/${TAG}/${IMAGE_FILE}"
+          cat > "${IMAGE_FILE}.html" << REDIRECT
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>Downloading ${IMAGE_FILE}</title>
+            <meta http-equiv="refresh" content="0; url=${URL}">
+        </head>
+        <body>
+            <p>Redirecting to <a href="${URL}">${IMAGE_FILE}</a>...</p>
+        </body>
+        </html>
+        REDIRECT
+          ln -sf "${IMAGE_FILE}.html" "${PREFIX}-latest.img.xz.html"
+          ln -sf "${PREFIX}-${BUILD_DATE}.info.txt" "${PREFIX}-latest.info.txt"
+          ln -sf "${IMAGE_FILE}.sha256" "${PREFIX}-latest.img.xz.sha256"
+        done
+
+        # For the website: the latest build and its download size
+        SIZE=$(du -h "../../build-artifacts/RasPINE-${BUILD_DATE}.img.xz" 2>/dev/null | cut -f1)
+        cat > index.json << JSON
+        {
+          "latest": "${BUILD_DATE}",
+          "tag": "${TAG}",
+          "size": "${SIZE:+${SIZE}B}",
+          "release": "https://github.com/${REPO}/releases/tag/${TAG}"
+        }
+        JSON
+        cd ..
+
+        git add -A
+        git commit -q -m "Update downloads for ${TAG}"
+        git push -q --force "https://x-access-token:${TOKEN}@github.com/${REPO}.git" gh-pages
+        echo "Download pages point at ${TAG}"
 
   update-build-info:
     name: Update Build Information
@@ -432,9 +533,24 @@ jobs:
           source .last_build_info
         fi
         
+        # The kernel version moves on only when its packages were built, or
+        # none were needed: after a failed build (or a run that skipped the
+        # packages, whose version is "skipped") the next run must still see
+        # the change and build them
+        UPSTREAM="${{ needs.check-upstream.outputs.kernel_version }}"
+        KERNEL_STATE="$LAST_KERNEL_VERSION"
+        if [ "${{ needs.build-packages.result }}" = "success" ]; then
+          KERNEL_STATE="$UPSTREAM"
+        elif [ "${{ needs.check-upstream.result }}" = "success" ] && \
+             [ "${{ needs.check-upstream.outputs.needs_package_update }}" = "false" ] && \
+             [ -n "$UPSTREAM" ] && [ "$UPSTREAM" != "skipped" ]; then
+          KERNEL_STATE="$UPSTREAM"
+        fi
+        echo "Kernel version recorded: ${KERNEL_STATE:-none} (upstream: ${UPSTREAM:-unknown})"
+
         # Update with new information
         cat > .last_build_info << EOF
-        LAST_KERNEL_VERSION="${{ needs.check-upstream.outputs.kernel_version }}"
+        LAST_KERNEL_VERSION="${KERNEL_STATE}"
         LAST_BUILD_DATE=$(date +%s)
         LAST_BUILD_TIMESTAMP="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
         EOF
@@ -472,30 +588,41 @@ jobs:
 
   cleanup-old-releases:
     name: Cleanup Old Releases
-    needs: create-release
-    if: needs.create-release.result == 'success'
+    needs: [create-release, update-downloads]
+    # After the download pages have moved to the new release, so they never
+    # point at one being deleted
+    if: always() && needs.create-release.result == 'success'
     runs-on: ubuntu-latest
-    
+    permissions:
+      contents: write
+
     steps:
     - name: Cleanup old releases
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # No checkout here: gh needs to be told which repository
+        GH_REPO: ${{ github.repository }}
       run: |
+        set -eo pipefail
         echo "::group::Cleaning up old releases"
-        
-        # Keep only the last 5 releases
-        gh release list --limit 100 --json tagName,createdAt --jq '.[5:] | .[].tagName' | \
-        while read tag; do
+
+        # Keep only the newest 5 releases, newest first by creation date
+        # (a failure to list fails the job rather than deleting nothing
+        # silently, as it did without GH_REPO)
+        OLD=$(gh release list --limit 100 --json tagName,createdAt \
+          --jq 'sort_by(.createdAt) | reverse | .[5:] | .[].tagName')
+        for tag in $OLD; do
           echo "Deleting old release: $tag"
-          gh release delete "$tag" --yes || true
-          git push --delete origin "$tag" || true
+          gh release delete "$tag" --yes --cleanup-tag || echo "::warning::could not delete $tag"
         done
-        
+        [ -n "$OLD" ] || echo "Nothing to delete"
+
         echo "::endgroup::"
 
   final-summary:
     name: Build Summary
-    needs: [check-upstream, build-packages, build-image, create-release]
+    # check-image-needed: its reason is shown when the image was skipped
+    needs: [check-upstream, build-packages, check-image-needed, build-image, create-release]
     if: always()
     runs-on: ubuntu-latest
 
