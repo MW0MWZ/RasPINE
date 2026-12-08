@@ -110,6 +110,46 @@ boot_os_prefix() {
 OS_PREFIX
 )
 
+# Shell function for the kernel packages' scripts: removes what is left of
+# kernels of this variant that apk has taken away. The packages ship their
+# module indexes (see package()), but packages built before that did not:
+# their indexes were made on the device and belong to no package, so when
+# such a kernel is upgraded its /usr/lib/modules/<version> directory stays
+# behind holding just them, and busybox's apk trigger fails on it
+# ("depmod: can't open 'modules.builtin'", once per kernel). A directory
+# holding nothing but those index files (the same names kmod's own apk
+# trigger removes) has them removed, and then goes; one holding anything
+# else (a module built on the device) is left exactly as it is. apk runs
+# post-upgrade after it has removed the old version's files and before the
+# triggers, so the trigger then finds no directory. Never fails: tidying an
+# old kernel must not stop the new one from being set up.
+STALE_MODULES_HELPER=$(cat << 'STALE_MODULES'
+remove_stale_modules() {
+	variant="$1" keep="$2"
+	indexes="modules.alias modules.alias.bin modules.builtin.alias.bin modules.builtin.bin modules.dep modules.dep.bin modules.devname modules.softdep modules.symbols modules.symbols.bin modules.weakdep"
+	for moddir in /usr/lib/modules/*-rpi-"$variant" /lib/modules/*-rpi-"$variant"; do
+		[ -d "$moddir" ] && [ ! -L "$moddir" ] || continue
+		[ "${moddir##*/}" != "$keep" ] || continue
+		only_indexes=yes
+		for path in "$moddir"/* "$moddir"/.[!.]* "$moddir"/..?*; do
+			[ -e "$path" ] || [ -L "$path" ] || continue
+			case " $indexes " in
+				*" ${path##*/} "*) ;;
+				*) only_indexes=no ;;
+			esac
+		done
+		[ "$only_indexes" = yes ] || continue
+		for f in $indexes; do
+			rm -f "$moddir/$f"
+		done
+		rmdir "$moddir" 2>/dev/null && \
+			echo "Removed the module indexes left from kernel ${moddir##*/}"
+	done
+	return 0
+}
+STALE_MODULES
+)
+
 if [ -f "${OUTPUT_DIR}/raspios-firmware.tar.gz" ]; then
   # Use kernel version for firmware too
   FIRMWARE_VERSION="$PKG_VERSION"
@@ -404,6 +444,7 @@ set -e
 
 POST_INSTALL_HEADER
     printf '%s\n\n' "$OS_PREFIX_HELPER" >> "${PKG_DIR}/raspios-kernel-${variant}.post-install"
+    printf '%s\n\n' "$STALE_MODULES_HELPER" >> "${PKG_DIR}/raspios-kernel-${variant}.post-install"
 
     cat >> "${PKG_DIR}/raspios-kernel-${variant}.post-install" << POST_INSTALL_BODY
 KERNEL_BASE="${FULL_VERSION}"
@@ -448,6 +489,9 @@ fi
 echo "Installed \${KERNEL_IMG}"
 echo "Raspberry Pi kernel ${variant} configured."
 
+# What is left of the kernel this one replaced (see remove_stale_modules)
+remove_stale_modules "${variant}" "\${KERNEL_VERSION}" || true
+
 # Kernel --force-overwrite clobbers regulatory.db from wireless-regdb.
 # Reinstall it so WiFi doesn't fall back to passive-only scanning.
 apk fix wireless-regdb 2>/dev/null || true
@@ -481,7 +525,7 @@ arch="${ARCH}"
 license="GPL-2.0"
 depends=""
 provides="linux-kernel"
-makedepends=""
+makedepends="kmod"
 subpackages=""
 source="raspios-kernel-${variant}.tar.gz"
 install="\$pkgname.post-install \$pkgname.post-upgrade"
@@ -521,6 +565,26 @@ package() {
 		done
 	fi
 	
+	# The module indexes (modules.dep, modules.alias, ...) are made here, so
+	# they ship in the package: apk owns them, and removes them with the
+	# kernel's modules when the kernel is upgraded or removed. Made on the
+	# device instead, they belonged to no package, so each kernel upgrade
+	# left the old /usr/lib/modules/<version> directory behind, holding just
+	# them, and busybox's apk trigger failed on it ("depmod: can't open
+	# 'modules.builtin'"). kmod's depmod writes every index file busybox's
+	# or kmod's depmod would write on the device.
+	found=0
+	for moddir in "\$pkgdir"/usr/lib/modules/*; do
+		[ -d "\$moddir/kernel" ] || continue
+		kver=\${moddir##*/}
+		depmod -b "\$pkgdir" -m /usr/lib/modules "\$kver"
+		for f in modules.dep modules.alias modules.symbols modules.dep.bin; do
+			[ -s "\$moddir/\$f" ] || { echo "depmod made no \$f for \$kver" >&2; return 1; }
+		done
+		found=\$((found + 1))
+	done
+	[ "\$found" -gt 0 ] || { echo "no kernel modules under /usr/lib/modules" >&2; return 1; }
+
 	# Ensure at least an empty package is created
 	mkdir -p "\$pkgdir/usr/share/doc/raspios-kernel-${variant}"
 	cat > "\$pkgdir/usr/share/doc/raspios-kernel-${variant}/README" << README
