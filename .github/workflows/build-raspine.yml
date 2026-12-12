@@ -968,5 +968,5 @@ jobs:
           ${{ matrix.image_prefix }}-*.img.xz
           ${{ matrix.image_prefix }}-*.img.xz.sha256
           ${{ matrix.image_prefix }}-*.info.txt
-        retention-days: 90
+        retention-days: 1
 
