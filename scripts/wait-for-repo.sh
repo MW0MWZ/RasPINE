@@ -101,6 +101,15 @@ while :; do
 		log "GitHub Pages build of ${SHA:0:7} is complete"
 		break
 	fi
+	# The Pages builds API can record a build under the commit before it;
+	# the Pages deployment run of the commit itself is the other record
+	deployed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${SHA}" \
+		-q '[.workflow_runs[] | select(.name == "pages build and deployment" and .conclusion == "success")] | length' \
+		2>/dev/null || echo 0)
+	if [ "${deployed:-0}" -gt 0 ]; then
+		log "GitHub Pages deployment of ${SHA:0:7} is complete"
+		break
+	fi
 	if [ "$commit" = "$SHA" ] && [ "$status" = "errored" ]; then
 		log "ERROR: GitHub Pages build of ${SHA:0:7} failed"
 		exit 1

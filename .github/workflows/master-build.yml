@@ -183,6 +183,7 @@ jobs:
     permissions:
       contents: read
       pages: read
+      actions: read
     outputs:
       repository_ready: ${{ steps.verify.outputs.ready }}
 

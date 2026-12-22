@@ -45,6 +45,7 @@ jobs:
     permissions:
       contents: write
       pages: write
+      actions: read
     uses: ./.github/workflows/build-source-packages.yml
     with:
       package: raspine-watchdog
@@ -56,6 +57,7 @@ jobs:
     permissions:
       contents: write
       pages: write
+      actions: read
     uses: ./.github/workflows/build-source-packages.yml
     with:
       package: raspine-netroute
