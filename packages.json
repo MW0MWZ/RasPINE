@@ -1,0 +1,7 @@
+{
+  "repository": "RasPINE APK Repository",
+  "updated": "2026-12-22T22:31:05Z",
+  "alpine_versions": ["3.25", "3.24", "3.23"],
+  "architectures": ["armhf", "aarch64"],
+  "kernel_version": "6.18.65"
+}
