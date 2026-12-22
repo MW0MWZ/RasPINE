@@ -111,7 +111,7 @@ CONF
       
       # Build the package with signing
       echo "Building package with abuild..."
-      su builder -c "cd /home/builder/package && abuild -r"
+      su builder -c "cd /home/builder/package && abuild -P /home/builder/packages -r"
       
       # The packages should now be signed. Copy them to output
       if [ -d "/home/builder/packages" ]; then

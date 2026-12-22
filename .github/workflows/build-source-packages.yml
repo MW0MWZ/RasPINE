@@ -272,7 +272,7 @@ jobs:
                 fi
 
                 # Run abuild
-                if ! su builder -c "abuild -r"; then
+                if ! su builder -c "abuild -P /home/builder/packages -r"; then
                   echo "::error::abuild failed for package"
                   if [ -d /home/builder/src ]; then
                     find /home/builder/src -name "*.log" -type f -exec tail -50 {} \; 2>/dev/null || true
