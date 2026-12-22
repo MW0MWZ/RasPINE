@@ -18,7 +18,7 @@ on:
         default: false
 
 env:
-  ALPINE_VERSION: "3.23"
+  ALPINE_VERSION: "3.25"
   IMAGE_SIZE: "2G"
   BOOT_SIZE: "256M"
 
@@ -259,7 +259,7 @@ jobs:
           dhcpcd
         
         # Install Raspberry Pi kernels from RasPINE repo
-        # Alpine 3.23 uses /usr/lib/ for modules and firmware, but the
+        # Alpine (3.23 on) uses /usr/lib/ for modules and firmware, but the
         # RPi OS kernel looks at /lib/. Replace the empty dirs with symlinks.
         rm -rf /lib/firmware
         ln -s /usr/lib/firmware /lib/firmware

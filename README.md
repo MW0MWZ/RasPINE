@@ -3,7 +3,7 @@
 [![Build Status](https://github.com/MW0MWZ/RasPINE/actions/workflows/master-build.yml/badge.svg)](https://github.com/MW0MWZ/RasPINE/actions/workflows/master-build.yml)
 [![Latest Release](https://img.shields.io/github/v/release/MW0MWZ/RasPINE)](https://github.com/MW0MWZ/RasPINE/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/MW0MWZ/RasPINE/total)](https://github.com/MW0MWZ/RasPINE/releases)
-[![Alpine Version](https://img.shields.io/badge/Alpine-v3.23-0D597F)](https://alpinelinux.org)
+[![Alpine Version](https://img.shields.io/badge/Alpine-v3.25-0D597F)](https://alpinelinux.org)
 [![Kernel](https://img.shields.io/badge/dynamic/json?url=https://raspine.pistar.uk/packages.json&query=$.kernel_version&label=Kernel&color=c51a4a)](https://www.raspberrypi.org)
 
 > **The best of both worlds:** Raspberry Pi OS kernel and firmware for perfect hardware compatibility, combined with Alpine Linux userland for minimal footprint and efficiency.
@@ -261,7 +261,7 @@ RasPINE includes the custom RasPINE repository with Raspberry Pi OS kernels and 
 
 ```bash
 # Already configured in the image
-https://raspine.pistar.uk/v3.23/community
+https://raspine.pistar.uk/v3.25/community
 ```
 
 ## 🛠️ System Management

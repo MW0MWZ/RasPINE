@@ -96,7 +96,7 @@ jobs:
         CURRENT_VERSION=""
         
         # Try to fetch the APKINDEX from our repo
-        if curl -f -s -o /tmp/apkindex.tar.gz https://raspine.pistar.uk/v3.23/community/armhf/APKINDEX.tar.gz 2>/dev/null; then
+        if curl -f -s -o /tmp/apkindex.tar.gz https://raspine.pistar.uk/v3.25/community/armhf/APKINDEX.tar.gz 2>/dev/null; then
           # Extract and find raspios-kernel packages
           if tar -xzOf /tmp/apkindex.tar.gz APKINDEX 2>/dev/null > /tmp/apkindex.txt; then
             # Look for our kernel packages and extract versions
@@ -197,8 +197,8 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE }}
         CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
-        # The image build installs firmware and kernels for Alpine 3.23
-        ALPINE_VERSIONS: "3.23"
+        # The image build installs firmware and kernels for Alpine 3.25
+        ALPINE_VERSIONS: "3.25"
       run: |
         # Waits for the GitHub Pages build of the deployed gh-pages commit,
         # purges Cloudflare, and polls the live APKINDEX until it lists the
@@ -385,7 +385,7 @@ jobs:
         # RasPINE Hybrid Image - ${RELEASE_DATE}
         
         **Kernel Version:** ${KERNEL_VERSION}
-        **Alpine Version:** 3.23
+        **Alpine Version:** 3.25
         **Build Date:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
         
         ## 📥 Downloads

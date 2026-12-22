@@ -20,7 +20,7 @@
 #   CLOUDFLARE_ZONE_ID      optional, with CLOUDFLARE_API_TOKEN
 #   CLOUDFLARE_API_TOKEN    optional
 #   REPO_URL                default https://raspine.pistar.uk
-#   ALPINE_VERSIONS         default "3.23"
+#   ALPINE_VERSIONS         default "3.25"
 #   ARCHES                  default "armhf aarch64"
 #   PACKAGES                default: firmware and kernels used by images
 #   TIMEOUT                 seconds, default 1800
@@ -30,7 +30,7 @@
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://raspine.pistar.uk}"
-ALPINE_VERSIONS="${ALPINE_VERSIONS:-3.23}"
+ALPINE_VERSIONS="${ALPINE_VERSIONS:-3.25}"
 ARCHES="${ARCHES:-armhf aarch64}"
 PACKAGES="${PACKAGES:-raspios-firmware raspios-kernel-v6 raspios-kernel-v7 raspios-kernel-v8 raspios-kernel-2712}"
 TIMEOUT="${TIMEOUT:-1800}"
