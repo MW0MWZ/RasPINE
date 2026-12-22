@@ -32,6 +32,7 @@ on:
         type: choice
         options:
           - 'all'
+          - '3.25'
           - '3.24'
           - '3.23'
 
@@ -50,7 +51,7 @@ jobs:
         id: versions
         run: |
           if [ "${{ inputs.alpine_version }}" = "all" ] || [ -z "${{ inputs.alpine_version }}" ]; then
-            echo 'versions=["3.24","3.23"]' >> $GITHUB_OUTPUT
+            echo 'versions=["3.25","3.24","3.23"]' >> $GITHUB_OUTPUT
           else
             echo 'versions=["${{ inputs.alpine_version }}"]' >> $GITHUB_OUTPUT
           fi
@@ -175,7 +176,7 @@ jobs:
             # Determine release number by checking ALL architectures and Alpine versions
             PKG_RELEASE="0"
 
-            for CHECK_VERSION in 3.24 3.23; do
+            for CHECK_VERSION in 3.25 3.24 3.23; do
               for CHECK_ARCH in armhf aarch64; do
                 # Check existing packages in gh-pages
                 GH_PAGES_DIR="gh-pages-check/v${CHECK_VERSION}/community/${CHECK_ARCH}"
@@ -493,7 +494,7 @@ jobs:
           chmod 600 keys/raspine.rsa
           chmod 644 keys/raspine.rsa.pub
 
-          for ver in 3.24 3.23; do
+          for ver in 3.25 3.24 3.23; do
             for arch in armhf aarch64; do
               REPO="v${ver}/community/${arch}"
               [ ! -d "$REPO" ] && continue
@@ -561,7 +562,7 @@ jobs:
           {
             "repository": "RasPINE APK Repository",
             "updated": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "alpine_versions": ["3.24", "3.23"],
+            "alpine_versions": ["3.25", "3.24", "3.23"],
             "architectures": ["armhf", "aarch64"],
             "kernel_version": "${KERNEL_VERSION:-unknown}"
           }
@@ -604,7 +605,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
-          ALPINE_VERSIONS: "3.24 3.23"
+          ALPINE_VERSIONS: "3.25 3.24 3.23"
           PACKAGES: "wiringpi wiringpi-dev raspine-watchdog raspine-netroute"
         run: |
           # As the kernel packages' deploy: purging before the GitHub Pages
