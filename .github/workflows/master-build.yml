@@ -432,7 +432,9 @@ jobs:
   update-downloads:
     name: Update Download Pages
     needs: create-release
-    if: needs.create-release.result == 'success' && needs.create-release.outputs.tag != ''
+    # always(): the package jobs before the release are skipped when the
+    # packages are up to date, and without it that skips this job too
+    if: always() && needs.create-release.result == 'success' && needs.create-release.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
