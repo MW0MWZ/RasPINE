@@ -1,20 +1,35 @@
 #!/sbin/openrc-run
 # shellcheck shell=sh disable=SC2034
-# raspine-watchdog - feed the Raspberry Pi's hardware watchdog
+# raspine-watchdog - feed the hardware watchdog
 # Part of RasPINE
 #
 # BusyBox's watchdog feeds /dev/watchdog every 5 seconds with a timeout of
-# WATCHDOG_TIMEOUT (the kernel stretches the hardware's 15 seconds to it).
-# A system frozen that long is reset by the hardware.
+# WATCHDOG_TIMEOUT. A system frozen that long is reset by the hardware.
+#
+# WATCHDOG_TIMEOUT has to be something the board's watchdog will accept, and
+# boards differ, so it is checked against the driver rather than assumed. The
+# driver publishes its limit as max_timeout in sysfs:
+#
+#   0   it declares no ceiling. Such a driver sets max_hw_heartbeat_ms instead,
+#       and the kernel's watchdog core honours any timeout by feeding the
+#       hardware more often than asked. The Raspberry Pi is this case:
+#       bcm2835_wdt sets max_hw_heartbeat_ms (15s) and no max_timeout, which is
+#       how 120 seconds works there on 15 seconds of hardware.
+#   >0  a real ceiling the kernel will refuse to exceed. Exynos (S3C2410, the
+#       Odroid XU3/XU4/HC1/HC2) reports 32, Allwinner (sunxi_wdt, the NanoPi and
+#       Orange Pi boards) reports 16.
+#
+# So 0 is "no limit", not "zero seconds", and only a value above 0 is clamped
+# against. Getting that backwards would pin every Pi to a nonsense timeout.
 #
 # Stopped as a service, it disarms the watchdog. At a shutdown or reboot,
 # raspine-watchdog-mark (inittab's first shutdown action) kills it first,
 # leaving the watchdog armed: the shutdown then has WATCHDOG_TIMEOUT to
 # finish, or the board is reset rather than left hung.
 #
-# Only on a Raspberry Pi with a watchdog device.
+# Wherever a hardware watchdog device exists.
 
-description="Raspberry Pi hardware watchdog (resets a frozen system or a hung shutdown)" # used by OpenRC
+description="Hardware watchdog (resets a frozen system or a hung shutdown)" # used by OpenRC
 
 : "${WATCHDOG_TIMEOUT:=120}"
 
@@ -26,22 +41,61 @@ depend() {
 	before '*'
 }
 
-is_pi() {
-	model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
-	case "$model" in
-		"Raspberry Pi"*) return 0 ;;
-	esac
-	return 1
+# The ceiling this board's watchdog will accept, echoed; nothing, and non-zero,
+# when it declares none.
+#
+# Finding the right sysfs directory is not as simple as it looks. /dev/watchdog
+# is normally the legacy misc device, major 10 minor 130, which the kernel hands
+# to whichever watchdog registered first; watchdog0's own node is a different
+# major entirely (249:0 on the Odroid), so the misc node's device number matches
+# no /sys/class/watchdog/*/dev at all. Matching on it alone silently finds
+# nothing, reports "no ceiling", and lets an impossible timeout through - which
+# is the reset loop this function exists to prevent. So: match by device number
+# where that does work, such as /dev/watchdog being a symlink to watchdogN, and
+# otherwise fall back to watchdog0, which is what the misc node means.
+wd_ceiling() {
+	_sys=
+	_devno=$(stat -c '%t:%T' /dev/watchdog 2>/dev/null)
+	if [ -n "$_devno" ]; then
+		_major=$(printf '%d' "0x${_devno%:*}" 2>/dev/null) || _major=
+		_minor=$(printf '%d' "0x${_devno#*:}" 2>/dev/null) || _minor=
+		if [ -n "$_major" ] && [ -n "$_minor" ]; then
+			for _d in /sys/class/watchdog/*/; do
+				if [ "$(cat "$_d/dev" 2>/dev/null)" = "$_major:$_minor" ]; then
+					_sys=$_d
+					break
+				fi
+			done
+		fi
+	fi
+	[ -n "$_sys" ] || _sys=/sys/class/watchdog/watchdog0/
+	[ -d "$_sys" ] || return 1
+
+	_max=$(cat "$_sys/max_timeout" 2>/dev/null)
+	case "$_max" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$_max" -gt 0 ] || return 1
+	echo "$_max"
 }
 
 start() {
-	if ! is_pi || [ ! -c /dev/watchdog ]; then
-		einfo "Not a Raspberry Pi with a hardware watchdog: nothing to feed"
+	if [ ! -c /dev/watchdog ]; then
+		einfo "No hardware watchdog device: nothing to feed"
 		return 0
 	fi
-	ebegin "Starting the hardware watchdog (${WATCHDOG_TIMEOUT}s)"
+	# Asking for more than the hardware allows is refused outright, which would
+	# leave the watchdog armed and unfed - a reset loop on the very board this is
+	# meant to protect. Ask for what it will take.
+	timeout=$WATCHDOG_TIMEOUT
+	if ceiling=$(wd_ceiling); then
+		if [ "$timeout" -gt "$ceiling" ]; then
+			ewarn "watchdog accepts at most ${ceiling}s, not ${timeout}s: using ${ceiling}s"
+			timeout=$ceiling
+		fi
+	fi
+
+	ebegin "Starting the hardware watchdog (${timeout}s)"
 	start-stop-daemon --start --background --make-pidfile --pidfile "$pidfile" \
-		--exec "$command" -- -F -T "$WATCHDOG_TIMEOUT" -t 5 /dev/watchdog
+		--exec "$command" -- -F -T "$timeout" -t 5 /dev/watchdog
 	eend $?
 }
 

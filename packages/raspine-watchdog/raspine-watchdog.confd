@@ -1,8 +1,14 @@
 # RasPINE watchdog settings (read by raspine-watchdog, raspine-watchdog-health
 # and raspine-watchdog-mark).
 
-# Seconds the system may stop feeding the Raspberry Pi's hardware watchdog
-# (frozen, or a shutdown or reboot that hangs) before the board is reset.
+# Seconds the system may stop feeding the hardware watchdog (frozen, or a
+# shutdown or reboot that hangs) before the board is reset.
+#
+# This cannot exceed what the board's watchdog accepts, and that ceiling is not
+# the same everywhere: the Pi's 15-second hardware is stretched by the kernel to
+# whatever is asked, but Exynos reports a hard 32 seconds and Allwinner a hard
+# 16 (cat /sys/class/watchdog/watchdog0/max_timeout to see a board's own limit).
+# The default below suits the Pi; other boards set their own value here.
 #WATCHDOG_TIMEOUT=120
 
 # Where the boot record and the recovery events are kept (persistent).

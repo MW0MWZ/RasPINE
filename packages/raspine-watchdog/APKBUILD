@@ -8,7 +8,7 @@
 pkgname=raspine-watchdog
 pkgver=1.0.0
 pkgrel=0
-pkgdesc="Raspberry Pi hardware watchdog, hung-shutdown resets, service checks with a reboot-loop guard"
+pkgdesc="Hardware watchdog, hung-shutdown resets, service checks with a reboot-loop guard"
 url="https://raspine.pistar.uk"
 arch="armhf aarch64"
 license="GPL-2.0-only"

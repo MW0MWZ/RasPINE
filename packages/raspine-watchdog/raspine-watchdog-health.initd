@@ -21,21 +21,6 @@ depend() {
 	use logger
 }
 
-is_pi() {
-	model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
-	case "$model" in
-		"Raspberry Pi"*) return 0 ;;
-	esac
-	return 1
-}
-
-start_pre() {
-	if ! is_pi; then
-		eerror "Not a Raspberry Pi: the RasPINE watchdog does not run here"
-		return 1
-	fi
-}
-
 # Stopped by a shutdown or reboot: the shutdown has got this far, so it is
 # recorded as finished. Written here, not as inittab's last action: by
 # then the filesystems the record is on (/data on Pi-Star OS) are
