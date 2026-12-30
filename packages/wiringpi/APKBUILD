@@ -54,10 +54,20 @@ build() {
 	msg "Building wiringPi core library"
 	cd wiringPi
 	make clean || true
+	# WIRINGPI_SONAME_SUFFIX is deliberately NOT set. Upstream defaults it to
+	# empty, which gives the library an unversioned soname of libwiringPi.so
+	# while the file on disk keeps its real version.
+	#
+	# This is the wiringPi that every consumer is BUILT against: the package
+	# builders add this repository but not apk.pistar.uk, so whatever soname
+	# this library carries is the one MMDVM-Display and friends record and then
+	# demand at runtime. Forcing a version here is what made the board GPIO
+	# libraries - WiringNP, wiringOP and Hardkernel's - all have to claim
+	# upstream WiringPi's version number instead of their own, because nothing
+	# else could satisfy the link.
 	make \
 		CFLAGS="$CFLAGS -fcommon -fPIC -I." \
 		LDFLAGS="$LDFLAGS" \
-		WIRINGPI_SONAME_SUFFIX=".$upver" \
 		-j $(nproc) \
 		all
 	# Create unversioned symlink so devLib and gpio can link against -lwiringPi
@@ -71,7 +81,6 @@ build() {
 	make \
 		CFLAGS="$CFLAGS -fcommon -fPIC -I../wiringPi" \
 		LDFLAGS="$LDFLAGS -L../wiringPi" \
-		WIRINGPI_SONAME_SUFFIX=".$upver" \
 		-j $(nproc) \
 		all
 	# Create unversioned symlink so gpio can link against -lwiringPiDev
@@ -97,9 +106,17 @@ package() {
 	local upver=$(cat VERSION)
 
 	# Install wiringPi core shared library
+	# Installed under its SONAME, libwiringPi.so, as a real file, with the
+	# version carried by a symlink beside it. That direction matters: abuild's
+	# default_dev moves usr/lib/*.so into the -dev subpackage, but only when it
+	# is a SYMLINK ("[ -L \"$i\" ] && amove"). With an unversioned soname this
+	# file is what the loader resolves at runtime, not a link-time convenience,
+	# so shipping it as a symlink would hand this package's own soname to
+	# wiringpi-dev and leave anything linked against it unable to start unless
+	# -dev happened to be installed too.
 	install -Dm755 "wiringPi/libwiringPi.so.$upver" \
-		"$pkgdir"/usr/lib/libwiringPi.so."$upver"
-	ln -sf libwiringPi.so."$upver" "$pkgdir"/usr/lib/libwiringPi.so
+		"$pkgdir"/usr/lib/libwiringPi.so
+	ln -sf libwiringPi.so "$pkgdir"/usr/lib/libwiringPi.so."$upver"
 
 	# Install wiringPi headers
 	install -dm755 "$pkgdir"/usr/include
@@ -107,8 +124,8 @@ package() {
 
 	# Install wiringPiDev shared library
 	install -Dm755 "devLib/libwiringPiDev.so.$upver" \
-		"$pkgdir"/usr/lib/libwiringPiDev.so."$upver"
-	ln -sf libwiringPiDev.so."$upver" "$pkgdir"/usr/lib/libwiringPiDev.so
+		"$pkgdir"/usr/lib/libwiringPiDev.so
+	ln -sf libwiringPiDev.so "$pkgdir"/usr/lib/libwiringPiDev.so."$upver"
 
 	# Install wiringPiDev headers
 	install -Dm644 devLib/*.h "$pkgdir"/usr/include/
