@@ -1,0 +1,16 @@
+RasPINE Hybrid Image
+====================
+Build Date: 2026-12-22
+Alpine Version: 3.25
+Architecture: armhf
+Image Size: 158M
+SHA256: 0cbbc980b3cad40c0245c8664a63356de2405ae75ef279470b7bcad232cf3f36
+
+Default Credentials:
+Username: raspine
+Password: raspberry
+
+Network: DHCP on eth0
+SSH: Enabled (Dropbear)
+
+Compatible with all Raspberry Pi models.
