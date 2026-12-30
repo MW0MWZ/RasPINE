@@ -147,4 +147,17 @@ package() {
 
 dev() {
 	default_dev
+
+	# With an unversioned soname the library itself is the main package's
+	# libwiringPi.so, a real file, so default_dev finds nothing to move here:
+	# it only moves usr/lib/*.so that are SYMLINKS, and the versioned symlink
+	# beside it is not named *.so. That leaves -dev holding headers alone.
+	#
+	# default_dev sets depends to $depends_dev and nothing more - it never adds
+	# the main package - so what used to tie the two together was purely the
+	# moved symlink, which made abuild record an automatic so:libwiringPi.so.3.20
+	# dependency. With no library here there is no such dependency and nothing
+	# pulls the library in, so `apk add wiringpi-dev` installs headers that
+	# cannot be linked and -lwiringPi fails. Say it explicitly instead.
+	depends="$pkgname=$pkgver-r$pkgrel"
 }
